@@ -1,0 +1,40 @@
+--- a/veradroid-mini/boot/lib/saver.sh
++++ b/veradroid-mini/boot/lib/saver.sh
+@@ -10,6 +10,7 @@
+ # 读选择：设 smode（kindle / rotate / one / 空=旧做法）和 sone（一张图的宿主路径）
+ saver_choice() {
+     smode=; sone=
++    [ -f "$W/hanli.active" ] && { smode=kindle; return 0; }
+     [ -f "$SAVER_SEL" ] && [ ! -L "$SAVER_SEL" ] || return 0
+     smode=$(sed -n 's/^mode=\([a-z]*\)$/\1/p' "$SAVER_SEL" | tail -1)
+     case "$smode" in kindle|rotate|one) ;; *) smode= ; return 0 ;; esac
+--- a/veradroid-mini/boot/lib/sleep.sh
++++ b/veradroid-mini/boot/lib/sleep.sh
+@@ -3,6 +3,7 @@
+ # goingToScreenSaver / outOfScreenSaver：进入时让容器停止写屏（ctl/sleep），画屏保；退出时去掉标记并要求整屏重绘。
+ # 每次息屏实时从磁盘读取 KFB_SAVER_TRANS（sleep_watch 是开机时 fork 的独立子进程，绝不能依赖启动时的旧环境变量）
+ saver_trans_on() {
++    [ -f "$W/hanli.active" ] && return 1
+     _st=
+     [ -r "$X/saver-trans" ] && read -r _st < "$X/saver-trans" 2>/dev/null
+     [ -n "$_st" ] || { [ -r "$SYS/saver-trans" ] && read -r _st < "$SYS/saver-trans" 2>/dev/null; }
+@@ -81,7 +82,7 @@
+ }
+ screensaver_show() {
+     if saver_trans_on; then _sh_tr=1; else _sh_tr=0; fi
+-    if saver_try_hook "$_sh_tr"; then return 0; fi
++    if [ ! -f "$W/hanli.active" ] && saver_try_hook "$_sh_tr"; then return 0; fi
+     # 微信读书封面屏保只在用户没有自己的选择时用：屏保页选了 kindle / one，或放了自己的图，就按用户的来
+     # （以前封面排在最前，注释说的“用户自己放的图优先”从来不成立；2026-12-07 审计）
+     smode=; sone=
+@@ -141,6 +142,10 @@
+             done
+         fi
+     fi
++    if [ ! -s "$list" ] && [ -f "$W/hanli.active" ]; then
++        t "Hanli: no stock screensaver asset located"
++        return 0
++    fi
+     if [ ! -s "$list" ]; then
+         # 这个固件上没找到自带屏保图：退回最近的书封面缓存，再不行用包里的 default.png
+         for f in $(ls -t /mnt/us/system/thumbnails/thumbnail_* /mnt/base-us/system/thumbnails/thumbnail_* 2>/dev/null | head -10); do

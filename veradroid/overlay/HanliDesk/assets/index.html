@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+<title>韩立桌面</title><link rel="stylesheet" href="desk.css">
+<main id="settings" hidden><h1 id="heading">设置</h1><section id="rows"></section></main>
+<section id="home" hidden>
+<header class="statusline"><time id="time"></time><span id="date"></span>
+<span id="battery" hidden><span id="batteryPercent"></span><span class="battery-icon" aria-hidden="true"><progress id="batteryFill" max="100" value="0"></progress></span></span></header>
+<div class="tree-home">
+<button id="reader" aria-label="打开微信读书"><img src="weread.png" alt="微信读书"></button>
+<div class="reading-tree"><canvas id="nativeTree" hidden aria-label="树下阅读"></canvas></div></div>
+</section>
+<output id="message" hidden role="status"></output>
+<footer><nav id="tabs"><button id="tabHome">首页</button><i></i><button id="tabSettings">设置</button></nav><button id="toDesk" hidden>回到桌面</button><button id="close" hidden>关闭面板</button></footer>
+<script src="desk.js"></script></html>

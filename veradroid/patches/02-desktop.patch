@@ -1,0 +1,296 @@
+--- a/veradroid-mini/boot/action.sh
++++ b/veradroid-mini/boot/action.sh
+@@ -80,6 +80,7 @@
+                 # 以前 vdd 活着就把 panel 写给 vdd.cmd：vdd 不看 NATIVE_PANEL 开关就起原生面板，也不建 ctl/sleep（显示桥照样往上画
+                 # Android 帧 = 面板空白 / 被盖掉）、grab 失败不回退 Java 面板（2026-12-07 审计；群反馈“下拉面板空白、拉不出来”）。
+                 send panel
++                [ -f "$W/hanli.active" ] && return 0
+                 _np=
+                 [ -r "$X/native-panel" ] && read -r _np < "$X/native-panel" 2>/dev/null
+                 [ -n "$_np" ] || { [ -r "$SYS/native-panel" ] && read -r _np < "$SYS/native-panel" 2>/dev/null; }
+--- a/veradroid-mini/boot/veradroid.sh
++++ b/veradroid-mini/boot/veradroid.sh
+@@ -59,9 +59,16 @@
+     VERADROID_DETACHED=1
+ fi
+ echo "== $(date) start app=${1:-$SYSTEM_APP} up=$(cut -d' ' -f1 /proc/uptime)"
++[ -r /mnt/base-us/HanliDesk/src/host.sh ] && . /mnt/base-us/HanliDesk/src/host.sh
++HANLI_REQUEST=0
++if type hanli_start >/dev/null 2>&1 && [ ! -f /mnt/base-us/HanliDesk/use-stock ]; then
++    case "${1:-home}" in home|hanli-desk) HANLI_REQUEST=1 ;; esac
++fi
++[ "$1" = hanli-desk ] && set -- home
++[ "$HANLI_REQUEST" = 1 ] || rm -f "$W/hanli.active"
+ APP=${1:-$SYSTEM_APP}
+ if [ -z "$1" -o "$1" = home ] && [ -n "${SINGLE_APP:-}" ] && [ "$SINGLE_APP" != none ]; then
+-    APP=$SINGLE_APP
++    if [ "$HANLI_REQUEST" = 1 ]; then APP=ink.hanli.desk; else APP=$SINGLE_APP; fi
+ fi
+ 
+ # Kindle 正在关机 / 重启（/etc/upstart/shutdown.conf 第一步写 /tmp/shutdown_in_progress）：这时不能再启动——会把系统盘重新挂到
+@@ -76,7 +83,7 @@
+ }
+ if kindle_shutting_down; then
+     t "kindle is shutting down (/tmp/shutdown_in_progress): not starting"
+-    vd_notice "Kindle 正在关机 / 重启，VeraDroid 不启动" "Kindle is shutting down: VeraDroid not started" 5
++    vd_notice "Kindle 正在关机或重启，暂时无法启动阅读" "Kindle is shutting down. Cannot start the reader" 5
+     exit 0
+ fi
+ 
+@@ -100,12 +107,12 @@
+ if [ -z "$VD_INSTWAITED" ] && installer_busy; then
+     t "installer pid $ip is ${IPHASE:-replacing files}: waiting for it before starting"
+     exec >>/tmp/veradroid-mini-stop.log 2>&1          # 安装器要停 Android、卸载系统盘：这里不能开着系统盘上的日志
+-    splash "VeraDroid 正在安装更新，装完会自动启动（约 1–3 分钟）" 36 || eips 1 2 "VeraDroid: installing an update, will start when done" >/dev/null 2>&1
++    splash "正在安装更新，装完会自动启动（约 1–3 分钟）" 36 || eips 1 2 "installing an update, will start when done" >/dev/null 2>&1
+     i=0
+     while installer_busy && [ $i -lt 360 ]; do sleep 5; i=$((i + 1)); done
+     if installer_busy; then
+         t "installer still running after $((i * 5))s: not starting"
+-        vd_notice "VeraDroid 更新还没装完，请稍后再点“VeraDroid 启动”" "VeraDroid: update still installing, try again later"
++        vd_notice "更新还没装完，请稍后再点书架上的阅读入口" "update still installing, try again later"
+         exit 1
+     fi
+     t "installer finished after $((i * 5))s, starting"
+@@ -265,7 +272,7 @@
+     if [ -n "$au_why" ]; then
+         t "android (pid $P) is not usable ($au_why): stopping it completely and starting again (like the installer does)"
+         vd_slog "android was not usable ($au_why): full stop + cold start"
+-        splash "VeraDroid 上次运行出了问题，正在重新启动…" 36 || eips 1 2 "VeraDroid: restarting after a problem" >/dev/null 2>&1
++        splash "上次运行出了问题，正在重新启动…" 36 || eips 1 2 "restarting after a problem" >/dev/null 2>&1
+         exec >>/tmp/veradroid-mini-stop.log 2>&1
+         VD_STOP_REASON="start: android not usable ($au_why)" sh $VD/boot/stop.sh >/dev/null 2>&1
+         # 系统盘挂不回来：这一轮的日志还在 /tmp，诊断包里看不到；把 stop 的日志尾巴留进 start.log（在 Kindle 盘上，GitHub #7）
+@@ -279,7 +286,7 @@
+         # 解冻也只允许一个流程：冻结时连点两次“启动”，以前会起两套看门狗 / 休眠监视，还可能把 core_pattern 的原值盖掉
+         if ! mkdir $W/thawing 2>/dev/null; then
+             op=$(cat $W/thawing/pid 2>/dev/null)
+-            if vd_lock_alive "$op"; then t "already thawing (pid $op), ignored"; framework_paused || vd_notice "VeraDroid 正在恢复，请稍候" "VeraDroid is resuming, please wait" 5; exit 0; fi
++            if vd_lock_alive "$op"; then t "already thawing (pid $op), ignored"; framework_paused || vd_notice "正在恢复，请稍候" "Resuming, please wait" 5; exit 0; fi
+             t "stale thaw lock (pid ${op:-?}), taking over"
+         fi
+         echo $$ > $W/thawing/pid
+@@ -292,11 +299,12 @@
+         fi
+         type host_amazon_pause >/dev/null 2>&1 && host_amazon_pause || true
+         # Kindle 画面停着的时候先给个提示，避免看起来像卡死
+-        splash "正在恢复" 40
++        wait_progress 0 clear "正在恢复阅读"
+         # 冻结期间积压的触摸丢掉；解冻后让容器整屏重画
+         touch $X/ctl/sleep
+         input_grab
+         android_thaw
++        wait_progress 100 update "已恢复阅读"
+         # 显示桥 / 触摸前端每次开机最多自动重启 3 次（watchdog.sh）：开着几天的 Android 用完了次数，屏幕就永远停住。解冻时重新计数，
+         # 显示桥没了马上拉起来（不等看门狗的下一轮）
+         rm -f $W/epd.restarts $W/input.restarts
+@@ -330,13 +338,18 @@
+     # 用户怎么点“启动”都没反应（kt6-517104 模拟器复现）。这种状态下整个重来：先完整停掉，再往下走冷启动。
+     if [ ! -f $W/frozen ] && ! framework_paused && [ ! -d $W/starting ] && [ ! -d $W/thawing ]; then
+         t "android (pid $P) is running but the kindle ui is in front: inconsistent state, restarting cleanly"
+-        splash "VeraDroid 上次没有退出干净，正在重新启动…" 36 || eips 1 2 "VeraDroid: restarting cleanly" >/dev/null 2>&1
++        splash "上次没有退出干净，正在重新启动…" 36 || eips 1 2 "restarting cleanly" >/dev/null 2>&1
+         exec >>/tmp/veradroid-mini-stop.log 2>&1          # 自己开着系统盘上的日志的话，stop.sh 卸不掉系统盘
+         sh $VD/boot/stop.sh >/dev/null 2>&1
+         storage_mount; log_reopen
+         t "restart after inconsistent state: stopped, starting again"
+     else
+-    [ -n "$THAW_STAY" ] || open_app
++    if [ "$HANLI_REQUEST" = 1 ]; then
++        hanli_start || hanli_return_to_kindle
++    else
++        [ ! -f /mnt/base-us/HanliDesk/use-stock ] || hanli_stock_home
++        [ -n "$THAW_STAY" ] || open_app
++    fi
+     vd_slog "android already running (pid $P): opened $APP"
+     exit 0
+     fi
+@@ -357,7 +370,7 @@
+         VD_RECOVERED=1 exec sh "$VD/boot/veradroid.sh" "$@"
+     fi
+     t "interrupted install ${st:-?}: cannot roll back, run the installer again"
+-    vd_notice "VeraDroid：上次安装没有完成，请重新运行安装脚本" "VeraDroid: the last install did not finish, run the installer again"; exit 1
++    vd_notice "上次安装没有完成，请重新运行安装脚本" "the last install did not finish, run the installer again"; exit 1
+ fi
+ # 离线更新文件夹（localupdate.sh，docs/host-settings.md）：veradroid/update/ 里放了比现在新的安装包就先校验、安装，
+ # 装好后用新版本的脚本接着启动。只看文件名的检查很快；没有包时什么都不做。装过一次（成功或失败）的包会被删掉 / 改名，不会每次重试。
+@@ -372,7 +385,7 @@
+ fi
+ if ! mkdir $W/starting 2>/dev/null; then
+     op=$(cat $W/starting/pid 2>/dev/null)
+-    if vd_lock_alive "$op"; then t "already starting (pid $op), ignored"; framework_paused || vd_notice "VeraDroid 正在启动，请稍候" "VeraDroid is starting, please wait" 5; exit 0; fi
++    if vd_lock_alive "$op"; then t "already starting (pid $op), ignored"; framework_paused || vd_notice "正在启动，请稍候" "Starting, please wait" 5; exit 0; fi
+     t "stale start lock (pid ${op:-?}), taking over"
+ fi
+ echo $$ > $W/starting/pid
+@@ -380,7 +393,7 @@
+ # 上一次的 stop.sh 还没跑完：等它（最多 120 秒），否则它之后的清理会拆掉这一轮刚建好的东西
+ sp=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null); i=0
+ while [ -n "$sp" ] && [ "$sp" != "$$" ] && [ "$sp" != "$PPID" ] && kill -0 "$sp" 2>/dev/null && grep -q stop /proc/$sp/cmdline 2>/dev/null; do
+-    [ $i -eq 0 ] && { t "waiting for the previous stop.sh (pid $sp)"; splash "VeraDroid 正在退出上一次运行，退出完会自动启动…" 36 || eips 1 2 "VeraDroid: finishing the previous run, will start right after" >/dev/null 2>&1; }
++    [ $i -eq 0 ] && { t "waiting for the previous stop.sh (pid $sp)"; splash "正在退出上一次运行，退出完会自动启动…" 36 || eips 1 2 "finishing the previous run, will start right after" >/dev/null 2>&1; }
+     # 等的时候不能开着系统盘上的日志：那个 stop.sh 正要卸载系统盘，我们开着它就卸不掉（自检会报 loop-still-attached，kt6-517104 模拟器实测）
+     [ $i -eq 0 ] && exec >>/tmp/veradroid-mini-stop.log 2>&1
+     i=$((i+1)); [ $i -gt 120 ] && { t "previous stop.sh still running after 120 s: killing it"; kill -9 "$sp" 2>/dev/null; rm -f /tmp/veradroid-mini-stop.pid; break; }
+@@ -389,7 +402,7 @@
+ [ $i -gt 0 ] && { ws=$i; storage_mount; log_reopen; t "previous stop.sh finished after ${ws}s, starting"; }   # storage_mount 自己也用 i
+ sh $VD/boot/stop.sh --stale >/dev/null 2>&1
+ rm -f $SYS/settings.app $W/appprof.pkg      # 上次运行时某个应用的显示参数：冷启动从桌面开始
+-storage_mount || { vd_notice "VeraDroid：系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "VeraDroid: the system image is still in use by the last run. Restart the Kindle (hold power), then try again"; exit 1; }
++storage_mount || { vd_notice "系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "the system image is still in use by the last run. Restart the Kindle (hold power), then try again"; exit 1; }
+ type sqsh_mount >/dev/null 2>&1 && sqsh_mount
+ settings_load
+ # 256MB RAM / 2GB storage pre-check (KPW2 feedback #47): fail cleanly with a readable notice instead of freezing on icon screen
+@@ -468,24 +481,24 @@
+ if ! kmod_binder_possible; then
+     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
+     t "no binder: kernel $(uname -r) $(uname -v) has none and no module set matches; not starting"
+-    vd_notice "VeraDroid：这台 Kindle 的内核（$(uname -r)）还没有对应的 binder 模块，没有启动，Kindle 不受影响。请在 Mini 里检查更新；更新后仍这样，请上传诊断" \
+-        "VeraDroid: no binder module for kernel $(uname -r) yet, not started. Check for updates"
++    vd_notice "这台 Kindle 的内核（$(uname -r)）还没有对应的 binder 模块，没有启动，Kindle 不受影响。请在 Mini 里检查更新；更新后仍这样，请上传诊断" \
++        "no binder module for kernel $(uname -r) yet, not started. Check for updates"
+     exit 1
+ fi
+ # Overlap kmod_load with framework_stop to shave ~1-2s off cold boot
+ _kmod_pid=""
+ ( kmod_load ) & _kmod_pid=$!
+-[ -d $R ] && [ -e $R/init -o -f $R/.demo ] || { wait "$_kmod_pid" 2>/dev/null || true; type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "no system image at $R"; vd_notice "VeraDroid：找不到系统文件，请重新运行安装脚本" "VeraDroid: system files missing, run the installer again"; exit 1; }
++[ -d $R ] && [ -e $R/init -o -f $R/.demo ] || { wait "$_kmod_pid" 2>/dev/null || true; type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "no system image at $R"; vd_notice "找不到系统文件，请重新运行安装脚本" "system files missing, run the installer again"; exit 1; }
+ # 只在模拟器上验证过的机型：独立的看护进程（开机超时 / 启动脚本中途死掉时自己回到 Kindle）+ 开机后自检（tester.sh）
+ test_begin
+ FRAMEWORK_AFTER_SAVE='splash_begin 正在准备 3'
+-framework_stop || { wait "$_kmod_pid" 2>/dev/null || true; type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "cannot pause kindle ui"; vd_notice "VeraDroid：没能暂停 Kindle 界面，没有启动" "VeraDroid: could not pause the Kindle UI, not started"; exit 1; }
++framework_stop || { wait "$_kmod_pid" 2>/dev/null || true; type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true; t "cannot pause kindle ui"; vd_notice "没能暂停 Kindle 界面，没有启动" "could not pause the Kindle UI, not started"; exit 1; }
+ type host_amazon_pause >/dev/null 2>&1 && host_amazon_pause || true
+ wait "$_kmod_pid" 2>/dev/null || true
+ # 模块有、但没加载上（insmod 失败，例如内存里还留着别的 binder）：回 Kindle 并说明，不用等容器失败
+ kmod_binder_ready || { t "binder module did not load: back to Kindle"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1
+-    vd_notice "VeraDroid：binder 模块没能加载，已回到 Kindle。请重启 Kindle 后再试；仍不行请上传诊断" "VeraDroid: the binder module did not load, back to Kindle. Restart the Kindle and try again"; exit 1; }
+-splash_update 12
++    vd_notice "binder 模块没能加载，已回到 Kindle。请重启 Kindle 后再试；仍不行请上传诊断" "the binder module did not load, back to Kindle. Restart the Kindle and try again"; exit 1; }
++splash_update 12 "正在准备显示服务"
+ splash_after_stop &
+ [ -x "$FBINK" ] || { t "no fbink; continuing with framebuffer/eips fallback"; FBINK=; }
+ display_prepare
+@@ -505,7 +518,7 @@
+ type appprof_density_boot >/dev/null 2>&1 && appprof_density_boot
+ touch_setup
+ # 找不到触摸屏就不要继续：Android 起来也操作不了，而 Kindle 界面已经停了。恢复 Kindle 界面后退出。
+-input_start || { t "no usable touch screen: stopping"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：找不到触摸屏，没有启动" "VeraDroid: no usable touch screen, not started"; exit 1; }
++input_start || { t "no usable touch screen: stopping"; log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "找不到触摸屏，没有启动" "no usable touch screen, not started"; exit 1; }
+ echo "androidboot.hardware=kindle androidboot.zygote=zygote32" > $W/cmdline
+ # 没有 net 命名空间：系统和 Kindle 共用网络，让 netd / 以太网服务进 hostnet 模式（只读、不改 Kindle 的网络）
+ hostns && echo "androidboot.hardware=kindle androidboot.zygote=zygote32 androidboot.vdhostnet=1" > $W/cmdline
+@@ -524,11 +537,11 @@
+ type boot_heal_pre >/dev/null 2>&1 && boot_heal_pre   # 上一轮开机卡住：只清包管理缓存（bootwatch.sh）
+ type media_prepare >/dev/null 2>&1 && media_prepare   # 用户在存储页点过“书和媒体放在 Kindle 空间”的开关：容器起来之前（Android 没在运行）搬文件，先拷贝核对、再删原件（media.sh）
+ type ensure_installd_dirs >/dev/null 2>&1 && ensure_installd_dirs   # Pre-create /data/misc/profiles/{cur/0,ref} before PackageManagerService reconcileAppsData
+-container_start || { log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：系统没能启动（容器起不来），已回到 Kindle" "VeraDroid: Android could not be started, back to Kindle"; exit 1; }
++container_start || { log_release; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "系统没能启动（容器起不来），已回到 Kindle" "Android could not be started, back to Kindle"; exit 1; }
+ bat_baseline       # 电量统计起点（energy.sh）
+ net_start
+-echo "$APP" > $X/ctl/app
+-splash_update 20
++[ "$HANLI_REQUEST" = 1 ] || echo "$APP" > $X/ctl/app
++splash_update 20 "正在启动 Android"
+ dedup_start
+ boot_watch &
+ echo $! > $W/boot.pid
+--- a/veradroid-mini/boot/lib/afterboot.sh
++++ b/veradroid-mini/boot/lib/afterboot.sh
+@@ -911,7 +911,10 @@
+     proc_limit_apply  # 机型文件的 PROC_LIMIT（memory.sh）：同样不持久
+     trust_unlock      # 剪贴板可读（见 trust_unlock）
+     # 默认桌面固定为 VeraHome（装了自带“桌面”入口的应用后，系统会让用户重新选）。cmd 走 binder，不起 JVM，约 0.1 秒。
+-    adb_sh 'cmd package set-home-activity com.veradroid.mini/.KioskActivity' >/dev/null 2>&1
++    if [ "${HANLI_REQUEST:-0}" != 1 ]; then
++        if type hanli_stock_home >/dev/null 2>&1 && [ -f /mnt/base-us/HanliDesk/use-stock ]; then hanli_stock_home
++        else adb_sh 'cmd package set-home-activity com.veradroid.mini/.KioskActivity' >/dev/null 2>&1; fi
++    fi
+     for _md in "$SYS/data/media" "$SYS/data/media/0"; do
+         [ ! -L "$_md" ] && [ -d "$_md" ] && chmod 777 "$_md" 2>/dev/null   # init / vold 会把它们改回 770，传书和读书应用都要能进去
+     done
+@@ -1156,7 +1159,9 @@
+     [ -n "$AB_ONCE" ] && [ -n "$ABV" ] && echo "$ABV" > $ABM
+     # Issue #8: apply configured DNS BEFORE single_app_boot so WeRead has working DNS on cold-boot first frame
+     dns_apply
+-    single_app_boot || true
++    if [ "${HANLI_REQUEST:-0}" = 1 ]; then
++        hanli_start || { hanli_return_to_kindle; return 1; }
++    else single_app_boot || true; fi
+     type cpu_gov_restore >/dev/null 2>&1 && cpu_gov_restore 2>/dev/null || true
+     type cpu_gov_tune_on >/dev/null 2>&1 && cpu_gov_tune_on 2>/dev/null || true
+     weread_speed_aot || true
+--- a/veradroid-mini/boot/lib/cmd.sh
++++ b/veradroid-mini/boot/lib/cmd.sh
+@@ -53,7 +53,9 @@
+     ( [ -d "$X/home" ] || { type kfb_home_chown >/dev/null 2>&1 && kfb_home_chown; }
+       # 时限 60 秒：am 要先起一个 JVM，KV 模板上打开面板实测 25 秒，以前 10 秒到点就被杀、面板永远出不来（本来就在后台）
+       panel_noanim
+-      adb_sh_t 60 "am start -f 0x14000000 -n ${PANEL_COMPONENT:-com.veradroid.mini/.MiniPanelActivity}" >/dev/null 2>&1 & _ap=$!
++      panel_target=${PANEL_COMPONENT:-com.veradroid.mini/.MiniPanelActivity}
++      [ -f "$W/hanli.active" ] && panel_target=ink.hanli.desk/.Panel
++      adb_sh_t 60 "am start -f 0x14000000 -n $panel_target" >/dev/null 2>&1 & _ap=$!
+       echo "$_ap" > "$W/panel.am.pid"
+       ( type single_app_protect >/dev/null 2>&1 && single_app_protect; sleep 1; type single_app_protect >/dev/null 2>&1 && single_app_protect; sleep 2; type single_app_protect >/dev/null 2>&1 && single_app_protect ) </dev/null >/dev/null 2>&1 &
+       type status_write >/dev/null 2>&1 && status_write
+@@ -807,7 +809,9 @@
+                   # 失败时把 PackageManager 的代码换成看得懂的原因放在前面（传书网页显示“安装失败：”加这一行）
+                   case "$r" in *Success*) ;; *) type apk_fail_reason >/dev/null 2>&1 && r="$(apk_fail_reason "$r" "$_hpath")（$r）" ;; esac
+                   # 有的阅读应用把自己也注册成桌面（稻壳阅读器）：装上以后按主页键会弹“选择主屏幕应用”。每次装完都把桌面固定回 VeraHome。
+-                  adb_sh 'cmd package set-home-activity com.veradroid.mini/.KioskActivity' >/dev/null 2>&1
++                  if [ "${HANLI_REQUEST:-0}" != 1 ] && [ ! -f "$W/hanli.active" ]; then
++                      adb_sh 'cmd package set-home-activity com.veradroid.mini/.KioskActivity' >/dev/null 2>&1
++                  fi
+                   echo "$r" > $X/ctl/inst.$iname.tmp && chmod 644 $X/ctl/inst.$iname.tmp && mv -f $X/ctl/inst.$iname.tmp $X/ctl/inst.$iname
+                   [ -n "$_stg" ] && rm -f "$_stg"      # the verified copy is not needed any more (not at the end: compile_watch / shizuku_start can run long)
+                   case "$r" in *Success*) ist=done ;; *) ist=error ;; esac
+@@ -870,7 +874,9 @@
+         wifilist)    ( wifi_list ) 3>&- & ;;
+         wifiscan)    ( wifi_scan ) 3>&- & ;;
+         wificonnect) ( wifi_connect "$a" ) 3>&- & ;;
+-        panel)   if type native_panel_enabled >/dev/null 2>&1 && native_panel_enabled; then
++        panel)   if [ -f "$W/hanli.active" ]; then
++                     android_panel_open
++                 elif type native_panel_enabled >/dev/null 2>&1 && native_panel_enabled; then
+                      native_panel_open
+                  else
+                      android_panel_open
+--- a/veradroid-mini/boot/lib/vdd.sh
++++ b/veradroid-mini/boot/lib/vdd.sh
+@@ -10,9 +10,15 @@
+ 
+ vdd_start() {
+     vdd_enabled || return 0
++    _vd_target=${SINGLE_APP:-com.tencent.weread.eink}
++    [ "${HANLI_REQUEST:-0}" = 1 ] && _vd_target=ink.hanli.desk
+     _vdp=$(cat "$W/vdd.pid" 2>/dev/null)
+     if [ -n "$_vdp" ] && kill -0 "$_vdp" 2>/dev/null; then
+-        return 0
++        # On thaw the resident daemon may still have the old single-app target.
++        [ "$(cat "/proc/$_vdp/comm" 2>/dev/null)" = vdd ] || return 0
++        _vd_old=$(tr '\000' '\n' < "/proc/$_vdp/cmdline" | sed -n '/^--single-app$/{n;p;}')
++        [ "$_vd_old" = "$_vd_target" ] && return 0
++        vdd_stop
+     fi
+     [ -p "$X/ctl/vdd.cmd" ] || { rm -f "$X/ctl/vdd.cmd"; mkfifo "$X/ctl/vdd.cmd" 2>/dev/null && chmod 666 "$X/ctl/vdd.cmd" 2>/dev/null; }
+     ( cd / && exec "$VD/bin/vdd" \
+@@ -20,7 +26,7 @@
+         --kfb-dir "$X" \
+         --vd-dir "$VD" \
+         --sys-dir "$SYS" \
+-        --single-app "${SINGLE_APP:-com.tencent.weread.eink}" \
++        --single-app "$_vd_target" \
+         --cmd-fifo "$X/ctl/vdd.cmd" \
+         --epd-fifo "$X/epd.fifo" \
+         --fallback-fifo "$X/ctl/cmd" \
+--- a/veradroid-mini/boot/lib/watchdog.sh
++++ b/veradroid-mini/boot/lib/watchdog.sh
+@@ -392,6 +392,7 @@
+ # 单应用模式看守：保护主进程（vdkeep + oom_score_adj=-500）；若进程意外消失且非面板/设置前台，
+ # 5 分钟内最多自动拉起 3 次（避免用户卡在空白等待屏），反复崩溃则安全返回 Kindle 书库。
+ single_app_guard() {
++    { [ "${HANLI_REQUEST:-0}" = 1 ] || [ -f "$W/hanli.active" ]; } && return 0
+     type single_app_active >/dev/null 2>&1 && single_app_active || return 0
+     [ -f "$W/booted" ] && [ -f "$W/single_app.started" ] || return 0
+     [ -f "$X/ctl/installing.apk" ] || [ -f /dev/kfb/ctl/installing.apk ] && return 0
